@@ -1,12 +1,12 @@
 # GeoSAM - Agriculture Field Boundary Detection
 
-A Python pipeline for detecting and extracting geotagged agriculture field boundaries from satellite imagery using Facebook's [Segment Anything Model (SAM2)](https://github.com/facebookresearch/sam2).
+A Python pipeline for detecting and extracting geotagged agriculture field boundaries from satellite imagery using Facebook's [Segment Anything Model (SAM3)](https://github.com/facebookresearch/sam3).
 
 ## Features
 
 - **Single Coordinate Input**: Just provide a latitude/longitude and get field boundary polygons
 - **Google Maps Satellite Imagery**: Automatically fetches high-resolution satellite imagery
-- **SAM2 Segmentation**: Uses state-of-the-art segmentation for accurate field detection
+- **SAM3 Segmentation**: Uses state-of-the-art segmentation for accurate field detection
 - **Geotagged Output**: Exports field boundaries as GeoJSON with accurate geographic coordinates
 - **Configurable**: Adjustable zoom levels, model sizes, and boundary processing parameters
 
@@ -14,7 +14,7 @@ A Python pipeline for detecting and extracting geotagged agriculture field bound
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.12+
 - CUDA-capable GPU (recommended for faster inference)
 
 ### Setup
@@ -42,9 +42,9 @@ cp .env.example .env
 # Edit .env and add your Google Maps API key
 ```
 
-5. Download SAM2 model (optional - will auto-download on first use):
+5. Download SAM3 model (optional - will auto-download on first use with HF auth):
 ```bash
-geosam download-model --model large
+geosam download-model --model default
 ```
 
 ## Usage
@@ -60,9 +60,6 @@ With options:
 ```bash
 # Custom zoom level and output file
 geosam detect --lat 40.7128 --lon -74.0060 --zoom 17 -o my_field.geojson
-
-# Use smaller model for faster inference
-geosam detect --lat 40.7128 --lon -74.0060 --model small
 
 # Test mode (no API key or model required)
 geosam detect --lat 40.7128 --lon -74.0060 --mock -v
@@ -100,7 +97,7 @@ from geosam import GeoSAMPipeline, Config
 config = Config.from_env()
 config.imagery.zoom_level = 17
 config.boundary.min_area_sqm = 1000  # Minimum 1000 sqm fields
-config.sam.model_config = "sam2.1_hiera_l"
+config.sam.model_config = "sam3"
 
 # Initialize pipeline
 pipeline = GeoSAMPipeline(config=config)
@@ -145,7 +142,7 @@ The pipeline outputs GeoJSON files with field boundary polygons:
   "metadata": {
     "input_coordinates": {"latitude": 40.7128, "longitude": -74.0060},
     "imagery_settings": {"zoom_level": 18, "image_size": [640, 640]},
-    "segmentation": {"model": "sam2.1_hiera_l", "confidence_score": 0.95}
+    "segmentation": {"model": "sam3", "confidence_score": 0.95}
   }
 }
 ```
@@ -157,7 +154,7 @@ The pipeline outputs GeoJSON files with field boundary polygons:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `GOOGLE_MAPS_API_KEY` | Google Maps Static API key | Required |
-| `SAM_CHECKPOINT` | Path to SAM model checkpoint | `./models/sam2.1_hiera_large.pt` |
+| `SAM_CHECKPOINT` | Path to SAM model checkpoint | (empty, downloads from HF) |
 | `GEOSAM_OUTPUT_DIR` | Output directory for results | `./output` |
 | `GEOSAM_ZOOM_LEVEL` | Default zoom level | `18` |
 
@@ -171,14 +168,9 @@ The pipeline outputs GeoJSON files with field boundary polygons:
 | 19 | ~60 m | Small fields |
 | 20 | ~30 m | Very small plots |
 
-### SAM Models
+### SAM Model
 
-| Model | Size | Speed | Accuracy |
-|-------|------|-------|----------|
-| tiny | 38.9M params | Fastest | Good |
-| small | 46M params | Fast | Better |
-| base | 80.8M params | Medium | Great |
-| large | 224.4M params | Slower | Best |
+SAM3 uses a single checkpoint. Access requires approval on the Hugging Face repo and authentication (e.g. `hf auth login`).
 
 ## Project Structure
 
@@ -205,7 +197,7 @@ GeoSAM/
 ## How It Works
 
 1. **Fetch Imagery**: Downloads satellite imagery from Google Maps Static API centered on the input coordinates
-2. **Segmentation**: Runs SAM2 with the image center as a point prompt to segment the target field
+2. **Segmentation**: Runs SAM3 with the image center converted to a small box prompt to segment the target field
 3. **Boundary Extraction**: Extracts polygon contours from the segmentation mask
 4. **Geo-referencing**: Converts pixel coordinates to geographic coordinates (WGS84)
 5. **Output**: Saves the boundary as a GeoJSON file with metadata
@@ -228,7 +220,6 @@ GeoSAM/
 - Check if the satellite imagery clearly shows the field boundaries
 
 ### Out of memory
-- Use a smaller SAM model (`--model small` or `--model tiny`)
 - Reduce image size in configuration
 - Use CPU instead of GPU (slower but uses less memory)
 
@@ -240,9 +231,9 @@ GeoSAM/
 
 This project is licensed under the MIT License. See LICENSE file for details.
 
-SAM2 model weights are subject to Meta's license terms.
+SAM3 model weights are subject to Meta's license terms.
 
 ## Acknowledgments
 
-- [Facebook Research SAM2](https://github.com/facebookresearch/sam2) - Segment Anything Model
+- [Facebook Research SAM3](https://github.com/facebookresearch/sam3) - Segment Anything Model
 - [Google Maps Platform](https://developers.google.com/maps) - Satellite imagery

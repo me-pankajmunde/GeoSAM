@@ -48,16 +48,33 @@ class ImageryConfig:
 class SAMConfig:
     """Configuration for SAM model."""
 
-    # Model checkpoint path (will be downloaded if not exists)
-    model_checkpoint: str = field(
-        default_factory=lambda: os.getenv(
-            "SAM_CHECKPOINT",
-            str(Path(__file__).parent.parent.parent / "models" / "sam2.1_hiera_large.pt")
-        )
+    # Model checkpoint path (optional). If empty, SAM3 will download from Hugging Face.
+    model_checkpoint: Optional[str] = field(
+        default_factory=lambda: os.getenv("SAM_CHECKPOINT") or None
     )
 
-    # Model configuration name
-    model_config: str = "sam2.1_hiera_l"
+    # Model configuration name (kept for compatibility; SAM3 ignores this)
+    model_config: str = "sam3"
+
+    # Load checkpoint from Hugging Face if model_checkpoint is not provided
+    load_from_hf: bool = True
+
+    # Hugging Face repo id for SAM3
+    hf_repo_id: str = "facebook/sam3"
+
+    # Hugging Face access token (for gated/private model access)
+    hf_token: Optional[str] = field(
+        default_factory=lambda: os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_HUB_TOKEN") or None
+    )
+
+    # Confidence threshold for SAM3 mask filtering
+    confidence_threshold: float = 0.5
+
+    # Box size (pixels) used to convert point prompts into small box prompts
+    point_prompt_box_size_px: int = 32
+
+    # Optional text prompt for SAM3 (used for auto segmentation)
+    text_prompt: Optional[str] = None
 
     # Device for inference
     device: str = field(default_factory=lambda: "cuda" if _cuda_available() else "cpu")
@@ -141,6 +158,12 @@ class Config:
 
         if zoom := os.getenv("GEOSAM_ZOOM_LEVEL"):
             config.imagery.zoom_level = int(zoom)
+
+        if hf_token := os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_HUB_TOKEN"):
+            config.sam.hf_token = hf_token
+
+        if hf_repo := os.getenv("SAM_HF_REPO"):
+            config.sam.hf_repo_id = hf_repo
 
         return config
 

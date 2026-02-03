@@ -2,10 +2,11 @@
 Satellite imagery fetcher module.
 
 This module handles fetching satellite imagery from various sources,
-with primary support for Google Maps Static API.
+with primary support for Google Maps tile imagery.
 """
 
 import io
+import math
 import hashlib
 import logging
 from pathlib import Path
@@ -259,6 +260,121 @@ class SatelliteImageryFetcher:
         )
 
         return stitched_image, full_transformer
+
+
+class TileImageryFetcher(SatelliteImageryFetcher):
+    """
+    Fetches a single Google Maps satellite tile by XYZ tile coordinates.
+
+    This uses the Google Maps tile endpoint and returns a single 256x256
+    tile centered on the provided lat/lon at the requested zoom level.
+    """
+
+    GOOGLE_TILE_URL = "https://mt.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
+
+    def _get_cache_path(self, lat: float, lon: float, zoom: int) -> Optional[Path]:
+        """Generate cache file path for given coordinates (tile fetcher)."""
+        if not self.cache_dir:
+            return None
+
+        params_str = f"tile_{lat:.6f}_{lon:.6f}_{zoom}"
+        cache_key = hashlib.md5(params_str.encode()).hexdigest()
+        return self.cache_dir / f"{cache_key}.png"
+
+    @staticmethod
+    def _latlon_to_tile(lat: float, lon: float, zoom: int) -> Tuple[int, int]:
+        """Convert latitude and longitude to XYZ tile numbers."""
+        lat_rad = math.radians(lat)
+        n = 2 ** zoom
+        x_tile = int((lon + 180.0) / 360.0 * n)
+        y_tile = int(
+            (1.0 - math.log(math.tan(lat_rad) + 1 / math.cos(lat_rad)) / math.pi)
+            / 2.0 * n
+        )
+        return x_tile, y_tile
+
+    def fetch(
+        self,
+        latitude: float,
+        longitude: float,
+        zoom: Optional[int] = None,
+        use_cache: bool = True
+    ) -> Tuple[np.ndarray, CoordinateTransformer]:
+        """
+        Fetch a single Google Maps satellite tile for the given coordinates.
+
+        Args:
+            latitude: Center latitude
+            longitude: Center longitude
+            zoom: Optional zoom level override
+            use_cache: Whether to use cached images
+
+        Returns:
+            Tuple of (image as numpy array, CoordinateTransformer for geo-conversion)
+        """
+        zoom = zoom or self.config.zoom_level
+
+        if use_cache:
+            cached_image = self._load_from_cache(latitude, longitude, zoom)
+            if cached_image is not None:
+                transformer = CoordinateTransformer(
+                    center_lat=latitude,
+                    center_lon=longitude,
+                    zoom_level=zoom,
+                    image_width=cached_image.shape[1],
+                    image_height=cached_image.shape[0],
+                    scale=1
+                )
+                return cached_image, transformer
+
+        x_tile, y_tile = self._latlon_to_tile(latitude, longitude, zoom)
+        url = self.GOOGLE_TILE_URL.format(x=x_tile, y=y_tile, z=zoom)
+
+        logger.info("Fetching satellite tile from Google Maps")
+        logger.debug(f"Tile: z={zoom}, x={x_tile}, y={y_tile}")
+
+        try:
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+
+            content_type = response.headers.get("content-type", "")
+            if "image" not in content_type:
+                error_msg = response.text[:500] if response.text else "Unknown error"
+                raise ImageryFetchError(
+                    f"Google Maps tile returned non-image response: {error_msg}"
+                )
+
+            image = Image.open(io.BytesIO(response.content))
+            if image.mode == "RGBA":
+                background = Image.new("RGB", image.size, (255, 255, 255))
+                background.paste(image, mask=image.split()[3])
+                image = background
+            elif image.mode != "RGB":
+                image = image.convert("RGB")
+
+            image_array = np.array(image)
+
+            if use_cache:
+                self._save_to_cache(image_array, latitude, longitude, zoom)
+
+            transformer = CoordinateTransformer(
+                center_lat=latitude,
+                center_lon=longitude,
+                zoom_level=zoom,
+                image_width=image_array.shape[1],
+                image_height=image_array.shape[0],
+                scale=1
+            )
+
+            logger.info(
+                f"Successfully fetched tile {image_array.shape[1]}x{image_array.shape[0]} "
+                f"covering {transformer.bounds.width_deg:.6f}° x {transformer.bounds.height_deg:.6f}°"
+            )
+
+            return image_array, transformer
+
+        except requests.exceptions.RequestException as e:
+            raise ImageryFetchError(f"Failed to fetch tile imagery: {str(e)}") from e
 
 
 class MockImageryFetcher(SatelliteImageryFetcher):

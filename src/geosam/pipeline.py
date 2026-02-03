@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 from .config import Config
-from .imagery_fetcher import SatelliteImageryFetcher, MockImageryFetcher
+from .imagery_fetcher import TileImageryFetcher, MockImageryFetcher
 from .sam_segmenter import SAMSegmenter, MockSAMSegmenter, SegmentationResult
 from .boundary_extractor import BoundaryExtractor, save_geojson
 from .geo_utils import CoordinateTransformer
@@ -56,7 +56,7 @@ class GeoSAMPipeline:
             )
             self._segmenter = MockSAMSegmenter(self.config.sam)
         else:
-            self._imagery_fetcher = SatelliteImageryFetcher(
+            self._imagery_fetcher = TileImageryFetcher(
                 self.config.imagery,
                 cache_dir=self.config.output_dir / "cache"
             )

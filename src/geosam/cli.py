@@ -89,10 +89,10 @@ def main():
 )
 @click.option(
     "--model",
-    type=click.Choice(["tiny", "small", "base", "large"]),
-    default="large",
+    type=click.Choice(["default"]),
+    default="default",
     show_default=True,
-    help="SAM model size to use"
+    help="SAM3 model to use"
 )
 @click.option(
     "--mock",
@@ -185,14 +185,8 @@ def detect(
     config.imagery.zoom_level = zoom
     config.save_intermediates = save_intermediates
 
-    # Map model choice to config
-    model_configs = {
-        "tiny": "sam2.1_hiera_t",
-        "small": "sam2.1_hiera_s",
-        "base": "sam2.1_hiera_b+",
-        "large": "sam2.1_hiera_l"
-    }
-    config.sam.model_config = model_configs.get(model, "sam2.1_hiera_l")
+    # Map model choice to config (SAM3 has a single checkpoint)
+    config.sam.model_config = "sam3"
 
     # Run pipeline
     click.echo(f"Detecting field boundaries at ({lat}, {lon})...")
@@ -230,10 +224,10 @@ def detect(
 @main.command()
 @click.option(
     "--model",
-    type=click.Choice(["tiny", "small", "base", "large"]),
-    default="large",
+    type=click.Choice(["default"]),
+    default="default",
     show_default=True,
-    help="SAM model size to download"
+    help="SAM3 model to download (single checkpoint)"
 )
 @click.option(
     "--output-dir",
@@ -246,43 +240,30 @@ def download_model(model: str, output_dir: str):
     """
     Download SAM model checkpoint.
 
-    Downloads the specified SAM2 model checkpoint for offline use.
+    Downloads the SAM3 checkpoint for offline use (requires HF access).
     """
-    import requests
-    from tqdm import tqdm
+    from huggingface_hub import hf_hub_download
 
-    model_urls = {
-        "tiny": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt",
-        "small": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt",
-        "base": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt",
-        "large": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_large.pt",
-    }
-
-    url = model_urls[model]
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
-    filename = url.split("/")[-1]
-    filepath = output_path / filename
+    click.echo("Downloading SAM3 checkpoint from Hugging Face...")
 
-    if filepath.exists():
-        click.echo(f"Model already exists at {filepath}")
-        return
+    checkpoint_path = hf_hub_download(
+        repo_id="facebook/sam3",
+        filename="sam3.pt",
+        local_dir=output_path,
+        local_dir_use_symlinks=False,
+    )
 
-    click.echo(f"Downloading {model} model...")
+    hf_hub_download(
+        repo_id="facebook/sam3",
+        filename="config.json",
+        local_dir=output_path,
+        local_dir_use_symlinks=False,
+    )
 
-    response = requests.get(url, stream=True)
-    response.raise_for_status()
-
-    total_size = int(response.headers.get("content-length", 0))
-
-    with open(filepath, "wb") as f:
-        with tqdm(total=total_size, unit="B", unit_scale=True) as pbar:
-            for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
-                pbar.update(len(chunk))
-
-    click.echo(f"Model saved to {filepath}")
+    click.echo(f"Model saved to {checkpoint_path}")
 
 
 @main.command()

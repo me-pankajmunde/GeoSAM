@@ -1,17 +1,18 @@
 """
 SAM (Segment Anything Model) wrapper for agriculture field segmentation.
 
-This module provides a wrapper around Facebook's SAM2 model for
-segmenting agriculture fields from satellite imagery.
+This module provides a Transformers-based wrapper around Facebook's SAM3 model
+for segmenting agriculture fields from satellite imagery.
 """
 
 import logging
-from pathlib import Path
-from typing import List, Optional, Tuple, Dict, Any
+import os
+from typing import List, Optional, Tuple
 from dataclasses import dataclass
 
 import numpy as np
 import torch
+from PIL import Image
 
 from .config import SAMConfig
 
@@ -31,18 +32,10 @@ class SegmentationResult:
 
 class SAMSegmenter:
     """
-    Wrapper for SAM2 model for image segmentation.
+    Transformers-based wrapper for SAM3 model for image segmentation.
 
-    Supports both point-based prompting and automatic mask generation.
+    Supports text prompting via Transformers SAM3.
     """
-
-    # Model download URLs
-    MODEL_URLS = {
-        "sam2.1_hiera_tiny": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt",
-        "sam2.1_hiera_small": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt",
-        "sam2.1_hiera_base_plus": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt",
-        "sam2.1_hiera_large": "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_large.pt",
-    }
 
     def __init__(self, config: SAMConfig):
         """
@@ -53,96 +46,45 @@ class SAMSegmenter:
         """
         self.config = config
         self.device = torch.device(config.device)
-        self.predictor = None
-        self.mask_generator = None
+        self.processor = None
+        self.model = None
+        self._image: Optional[Image.Image] = None
         self._model_loaded = False
 
-    def _download_model(self, checkpoint_path: Path) -> None:
-        """Download model checkpoint if not present."""
-        if checkpoint_path.exists():
-            logger.info(f"Model checkpoint exists: {checkpoint_path}")
-            return
-
-        # Determine which model to download based on config
-        model_name = self.config.model_config.replace(".", "_").replace("-", "_")
-
-        # Find matching download URL
-        download_url = None
-        for key, url in self.MODEL_URLS.items():
-            if model_name in key or key in model_name:
-                download_url = url
-                break
-
-        if not download_url:
-            # Default to large model
-            download_url = self.MODEL_URLS["sam2.1_hiera_large"]
-
-        logger.info(f"Downloading SAM2 model from {download_url}")
-
-        import requests
-        from tqdm import tqdm
-
-        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-
-        response = requests.get(download_url, stream=True)
-        response.raise_for_status()
-
-        total_size = int(response.headers.get("content-length", 0))
-
-        with open(checkpoint_path, "wb") as f:
-            with tqdm(total=total_size, unit="B", unit_scale=True, desc="Downloading SAM2") as pbar:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
-                    pbar.update(len(chunk))
-
-        logger.info(f"Model downloaded to {checkpoint_path}")
-
     def load_model(self) -> None:
-        """Load the SAM2 model."""
+        """Load the SAM3 model."""
         if self._model_loaded:
             return
 
-        checkpoint_path = Path(self.config.model_checkpoint)
+        model_id = self.config.model_checkpoint or self.config.hf_repo_id
 
-        # Download if needed
-        self._download_model(checkpoint_path)
-
-        logger.info(f"Loading SAM2 model from {checkpoint_path}")
+        if self.config.hf_token:
+            os.environ["HUGGINGFACE_HUB_TOKEN"] = self.config.hf_token
+        logger.info(f"Loading SAM3 model from {model_id}")
         logger.info(f"Using device: {self.device}")
 
         try:
-            from sam2.build_sam import build_sam2
-            from sam2.sam2_image_predictor import SAM2ImagePredictor
+            from transformers import Sam3Processor, Sam3Model
 
-            # Build model
-            sam2_model = build_sam2(
-                self.config.model_config,
-                str(checkpoint_path),
-                device=self.device
+            torch_dtype = torch.float16 if self.device.type == "cuda" else torch.float32
+
+            self.model = Sam3Model.from_pretrained(
+                model_id,
+                torch_dtype=torch_dtype,
+                token=self.config.hf_token
+            ).to(self.device)
+            self.processor = Sam3Processor.from_pretrained(
+                model_id,
+                token=self.config.hf_token
             )
 
-            # Create predictor
-            self.predictor = SAM2ImagePredictor(sam2_model)
-
-            # Create automatic mask generator if needed
-            if self.config.use_automatic_mask_generator:
-                from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
-
-                self.mask_generator = SAM2AutomaticMaskGenerator(
-                    model=sam2_model,
-                    points_per_side=self.config.points_per_side,
-                    pred_iou_thresh=self.config.pred_iou_thresh,
-                    stability_score_thresh=self.config.stability_score_thresh,
-                    min_mask_region_area=self.config.min_mask_region_area,
-                )
-
             self._model_loaded = True
-            logger.info("SAM2 model loaded successfully")
+            logger.info("SAM3 model loaded successfully")
 
         except ImportError as e:
             raise ImportError(
-                "SAM2 is not installed. Please install it with: "
-                "pip install git+https://github.com/facebookresearch/sam2.git"
+                "Transformers is not installed. Please install it with: "
+                "pip install transformers"
             ) from e
 
     def set_image(self, image: np.ndarray) -> None:
@@ -156,7 +98,76 @@ class SAMSegmenter:
             self.load_model()
 
         logger.debug(f"Setting image with shape {image.shape}")
-        self.predictor.set_image(image)
+        self._image = Image.fromarray(image)
+
+    def _masks_scores_to_results(
+        self,
+        masks: torch.Tensor,
+        scores: torch.Tensor
+    ) -> List[SegmentationResult]:
+        """Convert SAM3 masks and scores to SegmentationResult list."""
+        if masks is None or scores is None:
+            return []
+
+        masks_np = masks.detach().cpu().numpy()
+        scores_np = scores.detach().cpu().numpy()
+
+        if masks_np.ndim == 4:
+            masks_np = masks_np[:, 0, :, :]
+
+        results: List[SegmentationResult] = []
+        for mask, score in zip(masks_np, scores_np):
+            y_indices, x_indices = np.where(mask)
+            if len(y_indices) == 0:
+                continue
+
+            bbox = (
+                int(x_indices.min()),
+                int(y_indices.min()),
+                int(x_indices.max()),
+                int(y_indices.max())
+            )
+
+            results.append(SegmentationResult(
+                mask=mask.astype(np.uint8),
+                score=float(score),
+                area_pixels=int(mask.sum()),
+                bbox=bbox
+            ))
+
+        results.sort(key=lambda r: r.score, reverse=True)
+        return results
+
+    def _segment_with_text_prompt(
+        self,
+        image: Image.Image,
+        text: str
+    ) -> List[SegmentationResult]:
+        """Run SAM3 text-prompt segmentation using Transformers."""
+        if self.processor is None or self.model is None:
+            self.load_model()
+
+        inputs = self.processor(
+            images=image,
+            text=text.strip(),
+            return_tensors="pt"
+        ).to(self.device)
+
+        for key in inputs:
+            if hasattr(inputs[key], "dtype") and inputs[key].dtype == torch.float32:
+                inputs[key] = inputs[key].to(self.model.dtype)
+
+        with torch.no_grad():
+            outputs = self.model(**inputs)
+
+        results = self.processor.post_process_instance_segmentation(
+            outputs,
+            threshold=self.config.pred_iou_thresh,
+            mask_threshold=self.config.stability_score_thresh,
+            target_sizes=inputs.get("original_sizes").tolist()
+        )[0]
+
+        return self._masks_scores_to_results(results.get("masks"), results.get("scores"))
 
     def segment_point(
         self,
@@ -175,48 +186,10 @@ class SAMSegmenter:
         Returns:
             List of SegmentationResult objects, sorted by score
         """
-        if self.predictor is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-
-        point_coords = np.array([[point[0], point[1]]])
-        point_labels = np.array([label])
-
-        logger.debug(f"Segmenting at point {point} with label {label}")
-
-        with torch.inference_mode():
-            masks, scores, logits = self.predictor.predict(
-                point_coords=point_coords,
-                point_labels=point_labels,
-                multimask_output=multimask_output,
-            )
-
-        results = []
-        for i, (mask, score) in enumerate(zip(masks, scores)):
-            # Calculate bounding box
-            y_indices, x_indices = np.where(mask)
-            if len(y_indices) == 0:
-                continue
-
-            bbox = (
-                int(x_indices.min()),
-                int(y_indices.min()),
-                int(x_indices.max()),
-                int(y_indices.max())
-            )
-
-            results.append(SegmentationResult(
-                mask=mask.astype(np.uint8),
-                score=float(score),
-                area_pixels=int(mask.sum()),
-                bbox=bbox
-            ))
-
-        # Sort by score descending
-        results.sort(key=lambda r: r.score, reverse=True)
-
-        logger.info(f"Generated {len(results)} mask(s), best score: {results[0].score:.3f}" if results else "No masks generated")
-
-        return results
+        raise NotImplementedError(
+            "Point prompts are not supported with the Transformers SAM3 interface. "
+            "Use text prompts instead (set sam.text_prompt) or enable the mock segmenter."
+        )
 
     def segment_box(
         self,
@@ -233,41 +206,10 @@ class SAMSegmenter:
         Returns:
             List of SegmentationResult objects
         """
-        if self.predictor is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-
-        box_np = np.array(box)
-
-        logger.debug(f"Segmenting with box {box}")
-
-        with torch.inference_mode():
-            masks, scores, logits = self.predictor.predict(
-                box=box_np,
-                multimask_output=multimask_output,
-            )
-
-        results = []
-        for mask, score in zip(masks, scores):
-            y_indices, x_indices = np.where(mask)
-            if len(y_indices) == 0:
-                continue
-
-            bbox = (
-                int(x_indices.min()),
-                int(y_indices.min()),
-                int(x_indices.max()),
-                int(y_indices.max())
-            )
-
-            results.append(SegmentationResult(
-                mask=mask.astype(np.uint8),
-                score=float(score),
-                area_pixels=int(mask.sum()),
-                bbox=bbox
-            ))
-
-        results.sort(key=lambda r: r.score, reverse=True)
-        return results
+        raise NotImplementedError(
+            "Box prompts are not supported with the Transformers SAM3 interface. "
+            "Use text prompts instead (set sam.text_prompt) or enable the mock segmenter."
+        )
 
     def segment_multiple_points(
         self,
@@ -284,46 +226,10 @@ class SAMSegmenter:
         Returns:
             List of SegmentationResult objects
         """
-        if self.predictor is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-
-        if labels is None:
-            labels = [1] * len(points)
-
-        point_coords = np.array(points)
-        point_labels = np.array(labels)
-
-        logger.debug(f"Segmenting with {len(points)} points")
-
-        with torch.inference_mode():
-            masks, scores, logits = self.predictor.predict(
-                point_coords=point_coords,
-                point_labels=point_labels,
-                multimask_output=True,
-            )
-
-        results = []
-        for mask, score in zip(masks, scores):
-            y_indices, x_indices = np.where(mask)
-            if len(y_indices) == 0:
-                continue
-
-            bbox = (
-                int(x_indices.min()),
-                int(y_indices.min()),
-                int(x_indices.max()),
-                int(y_indices.max())
-            )
-
-            results.append(SegmentationResult(
-                mask=mask.astype(np.uint8),
-                score=float(score),
-                area_pixels=int(mask.sum()),
-                bbox=bbox
-            ))
-
-        results.sort(key=lambda r: r.score, reverse=True)
-        return results
+        raise NotImplementedError(
+            "Point prompts are not supported with the Transformers SAM3 interface. "
+            "Use text prompts instead (set sam.text_prompt) or enable the mock segmenter."
+        )
 
     def generate_all_masks(self, image: np.ndarray) -> List[SegmentationResult]:
         """
@@ -341,26 +247,12 @@ class SAMSegmenter:
                 "Set use_automatic_mask_generator=True in config."
             )
 
-        if self.mask_generator is None:
-            self.load_model()
+        logger.info("Generating masks using SAM3 text prompt")
 
-        logger.info("Generating masks for all objects in image")
-
-        with torch.inference_mode():
-            masks_data = self.mask_generator.generate(image)
-
-        results = []
-        for mask_data in masks_data:
-            mask = mask_data["segmentation"]
-            results.append(SegmentationResult(
-                mask=mask.astype(np.uint8),
-                score=mask_data["predicted_iou"],
-                area_pixels=int(mask_data["area"]),
-                bbox=tuple(mask_data["bbox"]),
-                stability_score=mask_data.get("stability_score")
-            ))
-
-        logger.info(f"Generated {len(results)} automatic masks")
+        self.set_image(image)
+        prompt = self.config.text_prompt or "field"
+        results = self._segment_with_text_prompt(self._image, prompt)
+        logger.info(f"Generated {len(results)} masks for prompt '{prompt}'")
         return results
 
     def segment_at_center(
@@ -382,27 +274,9 @@ class SAMSegmenter:
             List of SegmentationResult objects
         """
         self.set_image(image)
-
-        h, w = image.shape[:2]
-        center_x, center_y = w // 2, h // 2
-
-        if self.config.num_sample_points > 1:
-            # Sample multiple points around center
-            points = [(center_x, center_y)]
-
-            if offset_pixels > 0:
-                offsets = [
-                    (offset_pixels, 0),
-                    (-offset_pixels, 0),
-                    (0, offset_pixels),
-                    (0, -offset_pixels),
-                ]
-                for dx, dy in offsets[:self.config.num_sample_points - 1]:
-                    points.append((center_x + dx, center_y + dy))
-
-            return self.segment_multiple_points(points)
-        else:
-            return self.segment_point((center_x, center_y))
+        prompt = self.config.text_prompt or "field"
+        logger.info(f"Segmenting with text prompt '{prompt}'")
+        return self._segment_with_text_prompt(self._image, prompt)
 
 
 class MockSAMSegmenter(SAMSegmenter):
@@ -459,3 +333,15 @@ class MockSAMSegmenter(SAMSegmenter):
         )
 
         return [result]
+
+    def _reset_prompts(self) -> None:
+        """Mock reset - does nothing."""
+        return
+
+    def _segment_with_text_prompt(
+        self,
+        image: Image.Image,
+        text: str
+    ) -> List[SegmentationResult]:
+        """Mock text prompt segmentation (not used in tests)."""
+        return []

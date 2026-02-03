@@ -23,7 +23,7 @@ import numpy as np
 
 # Import GeoSAM components
 from geosam import GeoSAMPipeline, Config
-from geosam.imagery_fetcher import SatelliteImageryFetcher, MockImageryFetcher
+from geosam.imagery_fetcher import TileImageryFetcher, MockImageryFetcher
 from geosam.sam_segmenter import SAMSegmenter, MockSAMSegmenter
 from geosam.boundary_extractor import BoundaryExtractor
 from geosam.geo_utils import CoordinateTransformer
@@ -52,8 +52,8 @@ print(f"Target location: ({LATITUDE}, {LONGITUDE})")
 print(f"Zoom level: {ZOOM_LEVEL}")
 
 # %% Fetch Satellite Imagery
-# Using mock fetcher for demonstration (replace with real fetcher for production)
-fetcher = MockImageryFetcher(config.imagery)
+# Using tile fetcher for demonstration
+fetcher = TileImageryFetcher(config.imagery)
 
 image, transformer = fetcher.fetch(
     latitude=LATITUDE,
@@ -176,10 +176,9 @@ print("\n" + "=" * 50)
 print("GeoSAM Demo Complete!")
 print("=" * 50)
 print("""
-To use with real data:
-1. Get a Google Maps API key from Google Cloud Console
-2. Set the GOOGLE_MAPS_API_KEY environment variable
-3. Replace MockImageryFetcher with SatelliteImageryFetcher
-4. Replace MockSAMSegmenter with SAMSegmenter
-5. Or simply use use_mock=False in GeoSAMPipeline
+Tips:
+1. TileImageryFetcher uses Google Maps tiles and does not require an API key
+2. For offline demos, swap in MockImageryFetcher
+3. Replace MockSAMSegmenter with SAMSegmenter for real segmentation
+4. Or simply use use_mock=False in GeoSAMPipeline
 """)

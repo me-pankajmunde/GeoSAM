@@ -60,7 +60,7 @@ def example_custom_config():
     config.boundary.simplify_tolerance = 3.0  # Smoother boundaries
 
     # Customize SAM settings
-    config.sam.model_config = "sam2.1_hiera_l"  # Use large model
+    config.sam.model_config = "sam3"  # SAM3 model (uses HF checkpoint by default)
 
     # Save intermediate files
     config.save_intermediates = True
