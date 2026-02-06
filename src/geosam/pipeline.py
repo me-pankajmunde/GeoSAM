@@ -101,21 +101,25 @@ class GeoSAMPipeline:
         self._current_image = image
         self._current_transformer = transformer
 
-        # Step 2: Run segmentation
+        # Get center pixel coordinates (where user clicked)
+        h, w = image.shape[:2]
+        center_x, center_y = w // 2, h // 2
+
+        # Step 2: Run segmentation with the clicked point
+        # The segmenter now handles mask selection based on the clicked point
         logger.info("Step 2/4: Running SAM segmentation...")
-        segmentation_results = self._run_segmentation(image)
+        segmentation_results = self._run_segmentation(image, point=(center_x, center_y))
         self._current_masks = segmentation_results
 
         if not segmentation_results:
             logger.warning("No segmentation masks generated")
             return self._create_empty_result(latitude, longitude, start_time)
 
-        # Select the best mask (or specified index)
-        mask_index = min(select_mask_index, len(segmentation_results) - 1)
-        selected_result = segmentation_results[mask_index]
+        # Use the first result (already selected by the segmenter based on clicked point)
+        selected_result = segmentation_results[0]
         logger.info(
-            f"Selected mask {mask_index + 1}/{len(segmentation_results)} "
-            f"with score {selected_result.score:.3f}"
+            f"Selected mask with score {selected_result.score:.3f}, "
+            f"area {selected_result.area_pixels} pixels"
         )
 
         # Step 3: Extract boundaries
@@ -178,10 +182,16 @@ class GeoSAMPipeline:
 
     def _run_segmentation(
         self,
-        image: np.ndarray
+        image: np.ndarray,
+        point: Optional[Tuple[int, int]] = None
     ) -> List[SegmentationResult]:
-        """Run SAM segmentation on the image."""
-        return self._segmenter.segment_at_center(image)
+        """Run SAM segmentation on the image.
+        
+        Args:
+            image: RGB image as numpy array
+            point: Optional (x, y) pixel coordinates to guide segmentation
+        """
+        return self._segmenter.segment_at_center(image, point=point)
 
     def _create_metadata(
         self,

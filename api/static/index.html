@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GeoSAM Boundary Finder</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f7f8fb;
+        --card: #ffffff;
+        --text: #1a1f2b;
+        --muted: #60677a;
+        --accent: #2563eb;
+        --border: #e2e6ef;
+        --success: #16a34a;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Inter", system-ui, -apple-system, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+
+      header {
+        padding: 20px 28px;
+        background: linear-gradient(135deg, #1d4ed8, #0ea5e9);
+        color: #fff;
+      }
+
+      header h1 {
+        margin: 0 0 6px;
+        font-size: 22px;
+        font-weight: 600;
+      }
+
+      header p {
+        margin: 0;
+        opacity: 0.85;
+        font-size: 14px;
+      }
+
+      .layout {
+        display: grid;
+        grid-template-columns: 7fr 3fr;
+        gap: 20px;
+        padding: 20px 28px 28px;
+        align-items: stretch;
+        flex: 1;
+      }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+        padding: 16px;
+      }
+
+      .map-card {
+        display: flex;
+        flex-direction: column;
+      }
+
+      #map {
+        flex: 1;
+        min-height: 520px;
+        border-radius: 12px;
+      }
+
+      .controls {
+        display: grid;
+        gap: 12px;
+      }
+
+      .field-group {
+        display: grid;
+        gap: 6px;
+      }
+
+      label {
+        font-size: 12px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      input[type="text"],
+      input[type="number"],
+      textarea,
+      select {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 13px;
+        font-family: inherit;
+        background: #fff;
+      }
+
+      details {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px 12px;
+        background: #f8fafc;
+      }
+
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 13px;
+        color: #1e293b;
+      }
+
+      .advanced-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 10px;
+      }
+
+      button {
+        appearance: none;
+        border: none;
+        border-radius: 12px;
+        padding: 12px 16px;
+        font-weight: 600;
+        font-size: 14px;
+        background: var(--accent);
+        color: white;
+        cursor: pointer;
+        transition: transform 0.1s ease, box-shadow 0.2s ease;
+        box-shadow: 0 8px 16px rgba(37, 99, 235, 0.3);
+      }
+
+      button:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+        box-shadow: none;
+      }
+
+      .status {
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #eff6ff;
+        color: #1d4ed8;
+        font-size: 14px;
+      }
+
+      .meta {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        background: #e2e8f0;
+        color: #334155;
+      }
+
+      a.download {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        text-decoration: none;
+        color: var(--success);
+        font-weight: 600;
+      }
+
+      pre {
+        background: #0f172a;
+        color: #e2e8f0;
+        padding: 12px;
+        border-radius: 10px;
+        overflow: auto;
+        max-height: 240px;
+      }
+
+      @media (max-width: 1024px) {
+        .layout {
+          grid-template-columns: 1fr;
+          align-content: start;
+        }
+
+        .advanced-grid {
+          grid-template-columns: 1fr;
+        }
+
+        #map {
+          height: 420px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>GeoSAM Boundary Finder</h1>
+      <p>Click a point on the map and generate the field boundary around it.</p>
+    </header>
+
+    <main class="layout">
+      <section class="card map-card">
+        <div id="map"></div>
+      </section>
+
+      <section class="card controls">
+        <div>
+          <div class="tag" id="selected-coordinates">Selected: --, --</div>
+        </div>
+        <div class="field-group">
+          <label for="text-prompt">Text prompt</label>
+          <input id="text-prompt" type="text" value="agricultural field" />
+        </div>
+        <div class="field-group">
+          <label for="zoom-level">Zoom level (1-22)</label>
+          <input id="zoom-level" type="number" min="1" max="22" value="18" />
+        </div>
+        <details>
+          <summary>Advanced tuning</summary>
+          <div class="advanced-grid">
+            <div class="field-group">
+              <label for="min-area">Min area (sqm)</label>
+              <input id="min-area" type="number" min="0" step="10" value="500" />
+            </div>
+            <div class="field-group">
+              <label for="max-area">Max area (sqm)</label>
+              <input id="max-area" type="number" min="0" step="100" value="1000000" />
+            </div>
+            <div class="field-group">
+              <label for="simplify-tolerance">Simplify tolerance (m)</label>
+              <input id="simplify-tolerance" type="number" min="0" step="0.5" value="2" />
+            </div>
+            <div class="field-group">
+              <label for="buffer-distance">Buffer distance (m)</label>
+              <input id="buffer-distance" type="number" min="0" step="0.5" value="1" />
+            </div>
+            <div class="field-group">
+              <label for="min-vertices">Min vertices</label>
+              <input id="min-vertices" type="number" min="3" step="1" value="4" />
+            </div>
+            <div class="field-group">
+              <label for="pred-iou">Pred IoU threshold</label>
+              <input id="pred-iou" type="number" min="0" max="1" step="0.01" value="0.88" />
+            </div>
+            <div class="field-group">
+              <label for="stability-score">Stability score threshold</label>
+              <input id="stability-score" type="number" min="0" max="1" step="0.01" value="0.95" />
+            </div>
+          </div>
+        </details>
+        <button id="generate">Generate Boundary</button>
+        <div class="status" id="status">Ready to generate.</div>
+        <div class="meta" id="metrics"></div>
+        <div id="download"></div>
+        <div>
+          <h3 style="margin: 10px 0; font-size: 14px;">GeoJSON Preview</h3>
+          <pre id="geojson">{}</pre>
+        </div>
+      </section>
+    </main>
+
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
+    <script>
+      const defaultLat = 18.41868594252047;
+      const defaultLon = 73.97894515871997;
+      const map = L.map("map").setView([defaultLat, defaultLon], 18);
+
+      L.tileLayer("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", {
+        maxZoom: 20,
+        attribution: "© Google",
+      }).addTo(map);
+
+      let marker = L.marker([defaultLat, defaultLon]).addTo(map);
+      let boundaryLayer = null;
+
+      let selected = { lat: defaultLat, lon: defaultLon };
+      const selectedLabel = document.getElementById("selected-coordinates");
+      const statusEl = document.getElementById("status");
+      const metricsEl = document.getElementById("metrics");
+      const downloadEl = document.getElementById("download");
+      const geojsonEl = document.getElementById("geojson");
+      const generateBtn = document.getElementById("generate");
+      const textPromptEl = document.getElementById("text-prompt");
+      const zoomEl = document.getElementById("zoom-level");
+      const minAreaEl = document.getElementById("min-area");
+      const maxAreaEl = document.getElementById("max-area");
+      const simplifyEl = document.getElementById("simplify-tolerance");
+      const bufferEl = document.getElementById("buffer-distance");
+      const minVerticesEl = document.getElementById("min-vertices");
+      const predIouEl = document.getElementById("pred-iou");
+      const stabilityEl = document.getElementById("stability-score");
+
+      function updateSelected(lat, lon) {
+        selected = { lat, lon };
+        marker.setLatLng([lat, lon]);
+        selectedLabel.textContent = `Selected: ${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+      }
+
+      map.on("click", (event) => {
+        updateSelected(event.latlng.lat, event.latlng.lng);
+      });
+
+      updateSelected(defaultLat, defaultLon);
+
+      async function generateBoundary() {
+        generateBtn.disabled = true;
+        statusEl.textContent = "Running GeoSAM...";
+        metricsEl.textContent = "";
+        downloadEl.innerHTML = "";
+
+        const numberOrNull = (value) => {
+          if (value === "" || value === null || value === undefined) {
+            return null;
+          }
+          const parsed = Number(value);
+          return Number.isFinite(parsed) ? parsed : null;
+        };
+
+        const payload = {
+          latitude: selected.lat,
+          longitude: selected.lon,
+          zoom: numberOrNull(zoomEl.value),
+          text_prompt: textPromptEl.value.trim() || null,
+          min_area_sqm: numberOrNull(minAreaEl.value),
+          max_area_sqm: numberOrNull(maxAreaEl.value),
+          simplify_tolerance: numberOrNull(simplifyEl.value),
+          buffer_distance: numberOrNull(bufferEl.value),
+          min_vertices: numberOrNull(minVerticesEl.value),
+          pred_iou_thresh: numberOrNull(predIouEl.value),
+          stability_score_thresh: numberOrNull(stabilityEl.value),
+        };
+
+        try {
+          const response = await fetch("/boundary", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+
+          if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(errorText || "Request failed");
+          }
+
+          const data = await response.json();
+          const geojson = data.geojson || null;
+
+          if (boundaryLayer) {
+            boundaryLayer.remove();
+            boundaryLayer = null;
+          }
+
+          if (geojson) {
+            boundaryLayer = L.geoJSON(geojson, {
+              style: {
+                color: "#16a34a",
+                weight: 2,
+                fillColor: "#22c55e",
+                fillOpacity: 0.35,
+              },
+            }).addTo(map);
+            const bounds = boundaryLayer.getBounds();
+            if (bounds && bounds.isValid()) {
+              map.fitBounds(bounds, { padding: [20, 20] });
+            } else {
+              map.setView([selected.lat, selected.lon], map.getZoom());
+            }
+            geojsonEl.textContent = JSON.stringify(geojson, null, 2);
+            if (geojson.metadata && geojson.metadata.error) {
+              statusEl.textContent = geojson.metadata.error;
+            } else {
+              statusEl.textContent = "Boundary detected.";
+            }
+          } else {
+            geojsonEl.textContent = "{}";
+            statusEl.textContent = "No boundary detected. Try another point.";
+          }
+
+          metricsEl.textContent = `Boundaries: ${data.num_boundaries} · Processing: ${data.processing_time_seconds.toFixed(
+            2
+          )}s`;
+
+          if (data.filename) {
+            downloadEl.innerHTML = `<a class="download" href="/download/${data.filename}" target="_blank">Download GeoJSON</a>`;
+          }
+        } catch (error) {
+          statusEl.textContent = `Error: ${error.message}`;
+        } finally {
+          generateBtn.disabled = false;
+        }
+      }
+
+      generateBtn.addEventListener("click", generateBoundary);
+    </script>
+  </body>
+</html>

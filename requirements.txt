@@ -30,3 +30,12 @@ tqdm>=4.66.0
 
 # Optional: for advanced boundary smoothing
 scipy>=1.11.0
+
+# App UI
+gradio>=4.44.0
+huggingface_hub>=0.23.0
+folium>=0.17.0
+
+# API service
+fastapi>=0.111.0
+uvicorn>=0.30.0

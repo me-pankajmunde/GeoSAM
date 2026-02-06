@@ -27,6 +27,9 @@ setup(
         "python-dotenv>=1.0.0",
         "tqdm>=4.66.0",
         "scipy>=1.11.0",
+        "gradio>=4.44.0",
+        "huggingface_hub>=0.23.0",
+        "folium>=0.17.0",
     ],
     entry_points={
         "console_scripts": [

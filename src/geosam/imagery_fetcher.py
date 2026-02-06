@@ -293,6 +293,42 @@ class TileImageryFetcher(SatelliteImageryFetcher):
         )
         return x_tile, y_tile
 
+    @staticmethod
+    def _tile_to_latlon(x_tile: int, y_tile: int, zoom: int) -> Tuple[float, float]:
+        """Convert XYZ tile numbers to the center latitude and longitude of the tile."""
+        n = 2 ** zoom
+        # Get center of tile (add 0.5 to get center instead of corner)
+        lon = (x_tile + 0.5) / n * 360.0 - 180.0
+        lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * (y_tile + 0.5) / n)))
+        lat = math.degrees(lat_rad)
+        return lat, lon
+
+    @staticmethod
+    def _get_pixel_offset_in_tile(
+        lat: float, lon: float, 
+        tile_x: int, tile_y: int, 
+        zoom: int, 
+        tile_size: int = 256
+    ) -> Tuple[float, float]:
+        """
+        Calculate the pixel offset of a lat/lon within a tile.
+        
+        Returns:
+            Tuple of (pixel_x, pixel_y) offset from top-left of tile
+        """
+        n = 2 ** zoom
+        
+        # Get fractional tile coordinates
+        x_frac = (lon + 180.0) / 360.0 * n
+        lat_rad = math.radians(lat)
+        y_frac = (1.0 - math.log(math.tan(lat_rad) + 1 / math.cos(lat_rad)) / math.pi) / 2.0 * n
+        
+        # Get pixel offset within tile
+        pixel_x = (x_frac - tile_x) * tile_size
+        pixel_y = (y_frac - tile_y) * tile_size
+        
+        return pixel_x, pixel_y
+
     def fetch(
         self,
         latitude: float,
@@ -301,7 +337,10 @@ class TileImageryFetcher(SatelliteImageryFetcher):
         use_cache: bool = True
     ) -> Tuple[np.ndarray, CoordinateTransformer]:
         """
-        Fetch a single Google Maps satellite tile for the given coordinates.
+        Fetch Google Maps satellite tiles centered on the given coordinates.
+
+        Fetches a 3x3 grid of tiles to ensure the clicked point is at the center
+        of the resulting image, not offset to wherever the tile boundary falls.
 
         Args:
             latitude: Center latitude
@@ -313,6 +352,7 @@ class TileImageryFetcher(SatelliteImageryFetcher):
             Tuple of (image as numpy array, CoordinateTransformer for geo-conversion)
         """
         zoom = zoom or self.config.zoom_level
+        tile_size = 256
 
         if use_cache:
             cached_image = self._load_from_cache(latitude, longitude, zoom)
@@ -327,36 +367,78 @@ class TileImageryFetcher(SatelliteImageryFetcher):
                 )
                 return cached_image, transformer
 
-        x_tile, y_tile = self._latlon_to_tile(latitude, longitude, zoom)
-        url = self.GOOGLE_TILE_URL.format(x=x_tile, y=y_tile, z=zoom)
-
-        logger.info("Fetching satellite tile from Google Maps")
-        logger.debug(f"Tile: z={zoom}, x={x_tile}, y={y_tile}")
+        # Get the tile containing the clicked point
+        center_tile_x, center_tile_y = self._latlon_to_tile(latitude, longitude, zoom)
+        
+        # Calculate where in the center tile our point falls
+        click_pixel_x, click_pixel_y = self._get_pixel_offset_in_tile(
+            latitude, longitude, center_tile_x, center_tile_y, zoom, tile_size
+        )
+        
+        logger.info(f"Fetching tiles centered on ({latitude}, {longitude})")
+        logger.debug(f"Center tile: z={zoom}, x={center_tile_x}, y={center_tile_y}")
+        logger.debug(f"Click position in center tile: ({click_pixel_x:.1f}, {click_pixel_y:.1f})")
 
         try:
-            response = requests.get(url, timeout=30)
-            response.raise_for_status()
+            # Fetch a 3x3 grid of tiles centered on the tile containing our point
+            tiles = []
+            for dy in range(-1, 2):  # -1, 0, 1
+                row_tiles = []
+                for dx in range(-1, 2):  # -1, 0, 1
+                    tile_x = center_tile_x + dx
+                    tile_y = center_tile_y + dy
+                    url = self.GOOGLE_TILE_URL.format(x=tile_x, y=tile_y, z=zoom)
+                    
+                    response = requests.get(url, timeout=30)
+                    response.raise_for_status()
 
-            content_type = response.headers.get("content-type", "")
-            if "image" not in content_type:
-                error_msg = response.text[:500] if response.text else "Unknown error"
-                raise ImageryFetchError(
-                    f"Google Maps tile returned non-image response: {error_msg}"
-                )
+                    image = Image.open(io.BytesIO(response.content))
+                    if image.mode == "RGBA":
+                        background = Image.new("RGB", image.size, (255, 255, 255))
+                        background.paste(image, mask=image.split()[3])
+                        image = background
+                    elif image.mode != "RGB":
+                        image = image.convert("RGB")
 
-            image = Image.open(io.BytesIO(response.content))
-            if image.mode == "RGBA":
-                background = Image.new("RGB", image.size, (255, 255, 255))
-                background.paste(image, mask=image.split()[3])
-                image = background
-            elif image.mode != "RGB":
-                image = image.convert("RGB")
+                    row_tiles.append(np.array(image))
+                tiles.append(row_tiles)
 
-            image_array = np.array(image)
+            # Stitch the 3x3 grid together
+            stitched_rows = [np.concatenate(row, axis=1) for row in tiles]
+            full_image = np.concatenate(stitched_rows, axis=0)
+            
+            # The clicked point is now at position:
+            # x = tile_size + click_pixel_x (because we have one tile to the left)
+            # y = tile_size + click_pixel_y (because we have one tile above)
+            click_in_full_x = tile_size + click_pixel_x
+            click_in_full_y = tile_size + click_pixel_y
+            
+            # Crop to get a centered image around the clicked point
+            # Use a crop size that fits within the 3x3 grid
+            crop_size = tile_size * 2  # 512x512 output
+            half_crop = crop_size // 2
+            
+            # Calculate crop bounds, ensuring clicked point is at center
+            left = int(click_in_full_x - half_crop)
+            top = int(click_in_full_y - half_crop)
+            right = left + crop_size
+            bottom = top + crop_size
+            
+            # Ensure bounds are within the stitched image
+            left = max(0, min(left, full_image.shape[1] - crop_size))
+            top = max(0, min(top, full_image.shape[0] - crop_size))
+            right = left + crop_size
+            bottom = top + crop_size
+            
+            image_array = full_image[top:bottom, left:right]
+            
+            logger.debug(f"Cropped {crop_size}x{crop_size} image centered on clicked point")
 
             if use_cache:
                 self._save_to_cache(image_array, latitude, longitude, zoom)
 
+            # Create transformer with the INPUT coordinates as center
+            # This is correct because we cropped the image to center on the clicked point
             transformer = CoordinateTransformer(
                 center_lat=latitude,
                 center_lon=longitude,
@@ -367,7 +449,7 @@ class TileImageryFetcher(SatelliteImageryFetcher):
             )
 
             logger.info(
-                f"Successfully fetched tile {image_array.shape[1]}x{image_array.shape[0]} "
+                f"Successfully fetched {image_array.shape[1]}x{image_array.shape[0]} image "
                 f"covering {transformer.bounds.width_deg:.6f}° x {transformer.bounds.height_deg:.6f}°"
             )
 
